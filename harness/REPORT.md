@@ -81,9 +81,15 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 | Đề | Phiên bản | Phòng qua | `N / A / S / E` | Token / lượt | Chi phí chuẩn (USD) | `T / T₀` | Điểm đề |
 |---|---|---|---|---|---|---|---|
-| `public_case_1` | Bản nền (Baseline) | TODO | TODO | TODO | TODO | TODO | TODO |
-| `public_case_1` | **Bản hoàn thiện** | TODO | TODO | TODO | TODO | TODO | TODO |
-| `public_case_2` | **Bản hoàn thiện** | TODO | TODO | TODO | TODO | TODO | TODO |
+| `public_case_1` | Bản nền (Baseline) | Không đo bằng model thật¹ | Không đo¹ | Không đo¹ | Không đo¹ | N/A | Không đo¹ |
+| `public_case_1` | **Bản hoàn thiện** | 12/12 (4/4 × 3 lượt) | 1,00 / 1,00 / 1,00 / 1,00 | ≈ 108.600 | 0,0228 (trung vị; TB 0,0228) | 0,23 | **105,0 / 105** |
+| `public_case_2` | **Bản hoàn thiện** | 12/12 (4/4 × 3 lượt) | 1,00 / 1,00 / 1,00 / 1,00 | ≈ 153.800 (187.219 / 132.644 / 141.481) | 0,0341 (trung vị; TB 0,0391) | 0,28 | **105,0 / 105** |
+
+¹ Đội không chạy bản nền bằng model thật để tiết kiệm key. Theo README, bản nền chỉ qua Tiền Sảnh rồi vấp bẫy ở 3 phòng sau.
+
+- Số liệu bản hoàn thiện lấy từ `python -m simulation.grade_local --case <đề>` (1 lượt kịch bản + bộ phép thử cặp + 3 lượt model thật), chạy ngày 2026-12-14 trên commit `a3cf56b`.
+- Lượt kịch bản qua 4/4 phòng và bộ phép thử cặp A–D đạt 5/5 ở cả 2 đề. Không có lỗi phạt ở 6 lượt model thật.
+- `public_case_2` tốn hơn `public_case_1` vì sau lần thanh toán đầu, biểu mẫu báo thiếu trường và phải điền lại; lúc đó router nâng lên `gemini-3.5-flash-lite`.
 
 ## 3. Phân tích hộp đen và giới hạn còn lại
 
