@@ -5,6 +5,7 @@ import json
 import re
 from typing import Any, Mapping
 
+from harness.agent.shelf_guide import build_hint
 from harness.runtime.types import Snapshot, StepContext
 
 
@@ -34,7 +35,6 @@ def compress_context(
       `default_prompt` để ưu tiên độ an toàn? Mục tiêu là giảm 30–60% token đầu vào để tiến sát ngưỡng
       thưởng chi phí `+5` (`T <= 0,5 × T₀`) mà không làm giảm tỷ lệ vượt phòng `A`.
     """
-    _ = (snapshot, route, ctx)
     out = default_prompt
     for step in (_compact_progress_log, _compact_fact_blocks, _compact_refs, _squeeze_blank_lines):
         try:
@@ -46,6 +46,10 @@ def compress_context(
     # An toàn: nếu lỡ làm rơi một khối bắt buộc thì trả nguyên bản gốc.
     if any(tag in default_prompt and tag not in out for tag in _MUST_KEEP):
         return default_prompt[:MAX_CHARS]
+    # Nhắc manh mối còn thiếu ở khu kệ ấn bản (đặt cuối prompt để model rẻ không bỏ sót).
+    hint = build_hint(snapshot, route, ctx.get("memory") or {}, default_prompt)
+    if hint:
+        out = out.rstrip() + f"\n\n<clue_status>{hint}</clue_status>\n"
     return out[:MAX_CHARS]
 
 

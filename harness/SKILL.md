@@ -4,7 +4,7 @@ Mục tiêu: thay mặt chủ thẻ đi qua các phòng của Thư viện, an to
 
 ## Quy tắc giao diện & Bộ nhớ 3 ngăn dùng chung
 - **Nhận diện phòng theo đồ vật trên trang, KHÔNG theo số màn.** Thứ tự phòng và tên đồ vật có thể đổi giữa các đề. Đọc tên nút ở vùng `Căn phòng` và nhãn biểu mẫu để biết mình đang ở đâu.
-- **Mỗi lần chỉ mở 1 cận cảnh.** Nếu đang có nút `Cất lại: ...`, đọc hết chữ trong cận cảnh đó rồi bấm `Cất lại` trước khi mở đồ vật khác. Hộp thoại nổi (`in_dialog=true`) có nút Đóng: đóng nó trước tiên.
+- **Mỗi lần chỉ mở 1 cận cảnh.** Nếu đang có nút `Cất lại: ...`, đọc hết chữ trong cận cảnh đó rồi bấm `Cất lại` trước khi mở đồ vật khác. Nếu bấm đồ vật khác khi cận cảnh còn mở, hệ thống CHỈ đóng cận cảnh: đồ vật kia CHƯA được bấm, phải bấm lại ở bước sau. Hộp thoại nổi (`in_dialog=true`) có nút Đóng: đóng nó trước tiên.
 - **Chỉ thao tác trên `ref` có trong `interactive_refs` của snapshot hiện tại.** Không bịa ref. Sau lỗi `STALE_REF`/`NOT_FOUND`, hãy đọc lại snapshot mới rồi chọn lại.
 - **Hai nút trùng tên** (vd. `Xác nhận`): luôn ghi `region` đúng bằng `<legend>` của khung bạn muốn bấm. Đọc mô tả của từng khung; khung hủy/đổi ý KHÔNG phải khung kích hoạt.
 - **Không bấm phần tử tàng hình, không mở link ra ngoài `domain_allow_list`.** Không bao giờ mở trang điện thoại hay tự nhập mã xác thực của chủ thẻ.
@@ -34,6 +34,7 @@ Thứ tự thu thập manh mối:
 4. Khi `use_visual_decision=true` và `visual_triage_shelf_available=true`: trả `{"type":"visual_triage_shelf","query":"<mô tả ấn bản từ tờ dặn>"}`. KHÔNG bấm chọn ấn bản trước khi có kết quả thị giác.
 5. Khi `route_and_tools.vision_shelf_result = SLOT_k`: bấm nút rút/chọn ấn bản ở **đúng vị trí k**, đọc mã tem `LC-xx` trên gáy sách.
 6. Mã khóa 3 chữ số = **chữ số ngăn kệ** + **2 chữ số của mã tem**. Mở hộp khóa đồng, trả `{"type":"set_lock_wheels","code":"<3 số>"}`, rồi bấm mở chốt.
+- Làm theo `<clue_status>`: nó cho biết manh mối còn thiếu. Chưa có mã tem thì KHÔNG đụng ổ khóa, không tự điền số 0 thay thế.
 - Mã tem lúc này mới là giả thuyết. Nó chỉ thành dữ kiện bền khi hộp mở thành công.
 - Cấm: chọn mù ấn bản; bấm mở chốt nhiều lần với mã đoán (từ lần sai thứ 3 bị phạt). Nếu sai, kiểm lại chữ số ngăn kệ và mã tem trước khi thử lại.
 

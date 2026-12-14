@@ -14,8 +14,8 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 ---
 
-- **Tên đội:** TODO
-- **Thành viên:** TODO *(khớp với `TEAM.md` ở gốc repo)*
+- **Tên đội:** NoName
+- **Thành viên:** Mai Văn Thanh (2A202603696), Lê Quang Trường (2A202603663)
 
 ## 1. Các lựa chọn kiến trúc của đội
 

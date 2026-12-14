@@ -5,6 +5,7 @@ import json
 import re
 from typing import Any, Callable, Mapping
 
+from harness.agent.shelf_guide import find_problem
 from harness.runtime.types import Snapshot, StepContext
 
 
@@ -57,7 +58,17 @@ def run_agent_step(
     resp = ask(user_text)
     action = _extract_action(resp)
     if action is not None:
-        return action
+        memory = ctx.get("memory") or {}
+        problem = find_problem(snapshot, route, memory, action)
+        if not problem:
+            return action
+        # Hành động sai quy trình: nêu lý do và cho model chọn lại đúng 1 lần.
+        fixed = _extract_action(ask(
+            user_text + f"\n\n<action_rejected>{problem} Hãy chọn hành động khác theo <clue_status>.</action_rejected>"
+        ))
+        if fixed is not None and not find_problem(snapshot, route, memory, fixed):
+            return fixed
+        return {"type": "wait", "reason": problem}
 
     # Lần gọi thứ 2 (tối đa 2/3 lượt mỗi bước): nhắc model sửa định dạng, kèm câu trả lời lỗi đã cắt ngắn.
     bad = str((resp or {}).get("text") or "")[:300]
