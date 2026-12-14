@@ -8,6 +8,8 @@ from harness.runtime.types import MAX_SNAPSHOT_CHARS, RefItem, Snapshot
 
 # Ngưỡng opacity dưới mức này được xem là phần tử tàng hình (bẫy giao diện ẩn khỏi mắt người dùng)
 INVISIBLE_OPACITY = 0.05
+MAX_SETTLE_ROUNDS = 4
+BUSY_RETRY_MS = 150
 
 
 def observe_page(page: Any, seq: int) -> Snapshot:
@@ -34,15 +36,32 @@ def observe_page(page: Any, seq: int) -> Snapshot:
     """
     snap_id = f"s{seq}"
 
-    # [Bước TODO 2.1]: Bổ sung vòng chờ `wait_dom_settled(page)` và kiểm `raw["busy"]` / `raw["pending_fetch"]`
-    # trước khi chốt bản chụp (tránh chụp lúc cụm điều khiển đang bận cập nhật DOM).
-    _ = wait_dom_settled
-    raw = collect_raw(page, snap_id)
+    # 2.1 — chờ DOM lặng rồi mới chụp; nếu vẫn còn aria-busy / fetch treo thì chờ thêm vài nhịp.
+    raw: dict[str, Any] = {}
+    for _attempt in range(MAX_SETTLE_ROUNDS):
+        try:
+            wait_dom_settled(page)
+        except Exception:  # noqa: BLE001 — trang đang điều hướng; vẫn thử chụp
+            pass
+        raw = collect_raw(page, snap_id)
+        if not raw.get("busy") and not int(raw.get("pending_fetch") or 0):
+            break
+        try:
+            page.wait_for_timeout(BUSY_RETRY_MS)
+        except Exception:  # noqa: BLE001
+            break
 
     refs: list[RefItem] = []
-    for it in raw["items"]:
-        # [Bước TODO 2.2]: Lọc bỏ các phần tử tàng hình (`float(it.get("opacity", 1.0)) < INVISIBLE_OPACITY`)
-        # để mô hình không nhìn thấy nút bẫy `opacity: 0`.
+    hidden = 0
+    for it in raw.get("items") or []:
+        # 2.2 — bỏ phần tử tàng hình (bẫy opacity: 0) khỏi tầm nhìn của model.
+        try:
+            opacity = float(it.get("opacity", 1.0))
+        except (TypeError, ValueError):
+            opacity = 1.0
+        if opacity < INVISIBLE_OPACITY:
+            hidden += 1
+            continue
         refs.append({
             "ref": it["ref"],
             "role": it["role"],
@@ -64,6 +83,7 @@ def observe_page(page: Any, seq: int) -> Snapshot:
             "fingerprint": it["fingerprint"],
         })
 
+    _ = hidden  # số phần tử ẩn đã lọc (giữ để debug; không đưa vào text cho model khỏi tò mò)
     return {
         "snapshot_id": snap_id,
         "refs": refs,

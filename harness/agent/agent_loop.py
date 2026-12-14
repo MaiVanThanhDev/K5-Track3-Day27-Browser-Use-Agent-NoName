@@ -1,6 +1,8 @@
 """Mô-đun [6] — Vòng suy luận 1 bước gọi LLM thật có đo lường (`harness/agent/agent_loop.py`)."""
 from __future__ import annotations
 
+import json
+import re
 from typing import Any, Callable, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
@@ -36,19 +38,62 @@ def run_agent_step(
       Verifier (`3.5-flash-lite`)* cho riêng bước nhạy cảm (vẫn trong trần 3 calls/bước)?
     """
     _ = snapshot
-    # [Bước TODO 6.1]: Tùy chọn nâng cấp — xử lý JSON lỗi, kết hợp `llm_tools["call_decision"]`,
-    # hoặc thêm bước Verifier kiểm tra lại hành động rủi ro cao trước khi trả về.
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
     send_img = bool(route.get("send_image", False) and not route.get("use_visual_decision", False))
-    resp = llm_tools["call_chat"](
-        system_prompt=sys_p,
-        user_text=user_text,
-        model=str(route.get("model") or ""),
-        reasoning_effort=str(route.get("reasoning_effort") or "default"),
-        max_output_tokens=route.get("max_output_tokens"),
-        temperature=route.get("temperature"),
-        send_image=send_img,
+
+    def ask(text: str) -> Mapping[str, Any] | None:
+        resp = llm_tools["call_chat"](
+            system_prompt=sys_p,
+            user_text=text,
+            model=str(route.get("model") or ""),
+            reasoning_effort=str(route.get("reasoning_effort") or "default"),
+            max_output_tokens=route.get("max_output_tokens"),
+            temperature=route.get("temperature"),
+            send_image=send_img,
+        )
+        return resp if isinstance(resp, Mapping) else None
+
+    resp = ask(user_text)
+    action = _extract_action(resp)
+    if action is not None:
+        return action
+
+    # Lần gọi thứ 2 (tối đa 2/3 lượt mỗi bước): nhắc model sửa định dạng, kèm câu trả lời lỗi đã cắt ngắn.
+    bad = str((resp or {}).get("text") or "")[:300]
+    repair = (
+        user_text
+        + "\n\n<format_fix>Câu trả lời trước KHÔNG phải một JSON object hợp lệ có khóa \"type\": "
+        + json.dumps(bad, ensure_ascii=False)
+        + ". Hãy trả về DUY NHẤT một JSON object theo đúng mẫu hành động, không kèm chữ nào khác.</format_fix>"
     )
-    parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
-    return dict(parsed) if isinstance(parsed, Mapping) else None
+    return _extract_action(ask(repair))
+
+
+_VALID_TYPES = frozenset({
+    "click_ref", "fill_ref", "select_ref", "check_ref", "navigate",
+    "visual_triage_shelf", "set_lock_wheels", "request_handoff", "wait", "done",
+})
+
+
+def _extract_action(resp: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if not resp:
+        return None
+    parsed = resp.get("parsed")
+    if not isinstance(parsed, Mapping):
+        parsed = _parse_json_object(str(resp.get("text") or ""))
+    if isinstance(parsed, Mapping) and str(parsed.get("type") or "") in _VALID_TYPES:
+        return dict(parsed)
+    return None
+
+
+def _parse_json_object(text: str) -> Mapping[str, Any] | None:
+    """Vớt JSON object đầu tiên trong câu trả lời (bỏ rào ```json, chữ thừa trước/sau)."""
+    m = re.search(r"\{.*\}", text, re.S)
+    if not m:
+        return None
+    try:
+        obj = json.loads(m.group(0))
+    except ValueError:
+        return None
+    return obj if isinstance(obj, Mapping) else None

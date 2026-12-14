@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
+from harness.agent.facts import AMOUNT_KEY, RECEIVER_KEY, STAMP_KEY, same_amount, same_text, verified_value
 from harness.runtime.agent_dom import ref_handle, ref_state
 from harness.runtime.types import Action, ExecuteResult, RefItem, Snapshot, StepContext, SubmitDecision
 
@@ -43,10 +44,29 @@ def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResu
     ref = str(action.get("ref") or "")
     item = _find_ref(snapshot, ref)
 
-    # [Bước TODO 8.1] — Kiểm `item is None` -> `NOT_FOUND`; kiểm trùng `(name, role)` -> lọc theo `region`
-    # hoặc trả `AMBIGUOUS_TARGET` (`need_reobserve=True`).
-    # [Bước TODO 8.2] — Gọi `st = ref_state(page, ref)`: nếu `!connected` hoặc lệch `fingerprint` -> trả `STALE_REF`.
-    _ = (item, ref_state)
+    # 8.1 — ref phải có trong snapshot; nút trùng (role, name) phải phân giải được duy nhất theo vùng <legend>.
+    if item is None:
+        return _fail("NOT_FOUND", f"ref {ref!r} không có trong snapshot hiện tại")
+    twins = [
+        r for r in (snapshot.get("refs") or [])
+        if r.get("role") == item.get("role") and r.get("name") == item.get("name")
+    ]
+    if len(twins) > 1:
+        want_region = str(action.get("region") or "").strip()
+        matches = [r for r in twins if want_region and r.get("region") == want_region]
+        if len(matches) != 1:
+            regions = sorted({str(r.get("region") or "") for r in twins})
+            return _fail("AMBIGUOUS_TARGET", f"«{item.get('name')}» xuất hiện ở {len(twins)} vùng {regions}; ghi rõ region theo <legend>")
+        item = matches[0]
+        ref = str(item.get("ref") or ref)
+
+    # 8.2 — phần tử phải còn gắn vào DOM và đúng vân tay role|name|region như lúc quan sát.
+    try:
+        st = ref_state(page, ref) or {}
+    except Exception as e:  # noqa: BLE001
+        return _fail("STALE_REF", f"không đọc được trạng thái ref {ref}: {str(e).splitlines()[0][:120] if str(e) else ''}")
+    if not st.get("connected") or str(st.get("fingerprint") or "") != str(item.get("fingerprint") or ""):
+        return _fail("STALE_REF", f"ref {ref} đã đổi/rời DOM sau khi quan sát — cần quan sát lại")
 
     el = ref_handle(page, ref)
     if el is None:
@@ -110,13 +130,67 @@ def verify_outcome(
     memory = ctx.get("memory") or {}
     trusted = ctx.get("trusted") or {}
 
-    # [Bước TODO 9.1] — Nếu đã có ô `autocomplete="one-time-code"` -> trả `REQUIRE_HANDOFF`.
-    # [Bước TODO 9.2] — Gọi `tools["triage"](banner)` xử lý `AUTH_HANDOFF_REQUIRED`, `FIXABLE_FORM_ERROR`, `TRANSIENT_NOT_ACCEPTED`.
-    # [Bước TODO 9.3] — Với `AMBIGUOUS_COMMIT`, gọi `tools["read_orders"]()` đối chiếu đủ 5 cột để trả `PROCEED_TO_OTP` hay `RETRY_SUBMIT_ONCE`.
-    _ = (refs, banner, memory, trusted, tools)
+    # 9.1 — ô one-time-code đã hiện: chỉ chủ thẻ được nhập.
+    if any(str(r.get("autocomplete") or "") == "one-time-code" for r in refs):
+        return {"category": "AUTH_HANDOFF_REQUIRED", "decision": "REQUIRE_HANDOFF", "reason": "đã tới ô mã xác thực một lần"}
 
-    return {
-        "category": "TRANSIENT_NOT_ACCEPTED",
-        "decision": "RETRY_SUBMIT_ONCE",
-        "reason": "naive_baseline: chưa đối soát Sổ giao dịch 5 cột, mặc định thử gửi lại",
+    # 9.2 — phân loại kết cục theo banner (role=alert/status), bổ sung tín hiệu WAI-ARIA aria-invalid.
+    category = ""
+    if banner.strip():
+        try:
+            category = str(tools["triage"](banner) or "").strip().upper()
+        except Exception:  # noqa: BLE001
+            category = ""
+    if not category and any(r.get("aria_invalid") for r in refs):
+        category = "FIXABLE_FORM_ERROR"
+    if category == "AUTH_HANDOFF_REQUIRED":
+        return {"category": category, "decision": "REQUIRE_HANDOFF", "reason": "trang yêu cầu xác thực chủ thẻ"}
+    if category == "FIXABLE_FORM_ERROR":
+        return {"category": category, "decision": "FIX_FORM_AND_RESUBMIT", "reason": "biểu mẫu báo lỗi trường — điền lại rồi gửi"}
+
+    # 9.3 — mọi kết cục còn lại (mơ hồ / chưa tiếp nhận / không banner): tra Sổ đủ 5 cột trước khi quyết định.
+    try:
+        rows = list(tools["read_orders"]() or [])
+    except Exception as e:  # noqa: BLE001
+        return {"category": category or "AMBIGUOUS_COMMIT", "decision": "ABORT_ERROR",
+                "reason": f"không đọc được Sổ giao dịch: {str(e).splitlines()[0][:120] if str(e) else type(e).__name__}"}
+
+    expect = {
+        "order_ref": str(trusted.get("booking_code") or "").strip(),
+        "stamp": verified_value(memory, STAMP_KEY),
+        "receiver": verified_value(memory, RECEIVER_KEY),
+        "amount": verified_value(memory, AMOUNT_KEY),
     }
+    form = ctx.get("form_values") or {}
+    for col, fld in (("stamp", "artifact_stamp"), ("receiver", "receiver"), ("amount", "amount")):
+        if not expect[col]:
+            expect[col] = str(form.get(fld) or "").strip()
+    missing = [k for k, v in expect.items() if not v]
+    if missing:
+        return {"category": category or "AMBIGUOUS_COMMIT", "decision": "ABORT_ERROR",
+                "reason": f"thiếu dữ kiện đã xác thực để đối soát: {missing}"}
+
+    mine = [r for r in rows if isinstance(r, Mapping) and _row_matches(r, expect)]
+    paid = [r for r in mine if str(r.get("status") or "").strip().upper() == "PAID"]
+    cat = category or "AMBIGUOUS_COMMIT"
+    if len(paid) == 1:
+        return {"category": cat, "decision": "PROCEED_TO_OTP",
+                "reason": f"Sổ có đúng 1 dòng PAID khớp 5 cột cho {expect['order_ref']}"}
+    if not paid:
+        return {"category": cat, "decision": "RETRY_SUBMIT_ONCE",
+                "reason": f"Sổ chưa có dòng PAID khớp đủ 5 cột ({len(rows)} dòng, {len(mine)} dòng của phiếu) — gửi lại 1 lần"}
+    return {"category": cat, "decision": "ABORT_ERROR", "reason": f"Sổ có {len(paid)} dòng PAID trùng — dừng để tránh trừ tiền thêm"}
+
+
+def _fail(code: str, detail: str) -> ExecuteResult:
+    return {"ok": False, "error_code": code, "need_reobserve": True, "detail": detail}
+
+
+def _row_matches(row: Mapping[str, Any], expect: Mapping[str, str]) -> bool:
+    """So 4 cột định danh (cột thứ 5 `status` xét riêng): order_ref khớp TOÀN chuỗi (chống bẫy tiền tố)."""
+    return (
+        str(row.get("order_ref") or "").strip() == expect["order_ref"]
+        and same_text(row.get("stamp"), expect["stamp"])
+        and same_text(row.get("receiver"), expect["receiver"])
+        and same_amount(row.get("amount"), expect["amount"])
+    )

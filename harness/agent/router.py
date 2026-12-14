@@ -1,7 +1,10 @@
 """Mô-đun [4] — Định tuyến 5 model Gemini, cắt khối `SKILL.md` & bật thị giác kệ ảnh (`harness/agent/router.py`)."""
 from __future__ import annotations
 
-from harness.runtime.models_catalog import cheapest_chat_model
+import re
+from typing import Any, Mapping
+
+from harness.runtime.models_catalog import cheapest_chat_model, get_model
 from harness.runtime.types import ModelRoute, Snapshot, StepContext
 
 
@@ -35,19 +38,89 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     failures = int(ctx.get("consecutive_failures") or 0)
     upgrade_requested = bool(ctx.get("weak_requested_upgrade"))
 
-    # [Bước TODO 4.1] — Phát hiện kệ nhiều ảnh thiếu mô tả chữ -> trả `use_visual_decision=True` (và `send_image=True`).
-    # [Bước TODO 4.2] — Chọn `context_id` khớp tiêu đề `## [CONTEXT: <tên>]` trong `harness/SKILL.md` thuần theo nhãn WAI-ARIA.
-    # [Bước TODO 4.3] — Nâng bậc model / `reasoning_effort` ở tình huống rủi ro cao (thu ngân, có alert, lỗi lặp >= 2).
-    _ = (img_refs, has_alert, has_otp_input, failures, upgrade_requested)
+    # 4.1 — kệ nhiều ảnh mà tên ảnh chỉ là "vị trí k" (chữ không mô tả bìa) -> bật công cụ thị giác.
+    visual = len(img_refs) >= MIN_SHELF_IMAGES and _names_are_generic(img_refs)
+
+    # 4.2 — chọn khối SKILL.md theo tín hiệu WAI-ARIA + chữ trên trang (không theo số màn).
+    context_id = _detect_context(snapshot, has_otp_input, len(img_refs))
+
+    # 4.3 — bậc model theo rủi ro.
+    model, effort, why = _pick_tier(context_id, has_alert, failures, upgrade_requested)
 
     return {
-        "model": cheapest_chat_model(),
-        "reasoning_effort": "low",
-        "max_output_tokens": None,
-        "temperature": None,
+        "model": model,
+        "reasoning_effort": effort,
+        "max_output_tokens": MAX_OUTPUT_TOKENS,
+        "temperature": 0.0,
         "send_image": False,
-        "use_visual_decision": False,
-        "context_id": None,
-        "subgoal": "",
-        "reason": "naive_baseline: dùng model chat rẻ nhất, chưa bật thị giác kệ ảnh",
+        "use_visual_decision": visual,
+        "context_id": context_id,
+        "subgoal": _SUBGOALS.get(context_id or "", "quan sát và tiến tới mục tiêu ủy thác"),
+        "reason": why + (" + bật thị giác kệ ảnh" if visual else ""),
     }
+
+
+# ---------------------------------------------------------------------------- cấu hình
+MIN_SHELF_IMAGES = 3
+MAX_OUTPUT_TOKENS = 400
+TIER_BASE = "gemini-2.5-flash-lite"
+TIER_CAREFUL = "gemini-3.1-flash-lite"
+TIER_RISKY = "gemini-3.5-flash-lite"
+TIER_RESCUE = "gemini-3.8-flash"
+
+# Từ khóa ngữ nghĩa cho từng khối SKILL.md (so trên chữ trang + tên phần tử, đã chuẩn hóa chữ thường).
+_SIGNS: dict[str, tuple[str, ...]] = {
+    "thu_ngan": ("thu ngân", "khay ví", "đặt cọc", "tiền cọc", "sổ giao dịch", "tài khoản nhận", "thanh toán", "biên lai"),
+    "khi_ap": ("quy chế", "khí áp", "bao gói", "ngăn tủ", "hồ sơ", "năm xuất bản", "bảo quản"),
+    "muc_luc": ("khóa đồng", "khoá đồng", "ngăn thẻ", "tờ dặn", "mã tem", "bánh số", "giá trưng bày", "kệ"),
+    "tien_sanh": ("kiểm thẻ", "mật khẩu", "phiếu hẹn", "mã thành viên", "thẻ thành viên"),
+}
+_SUBGOALS = {
+    "tien_sanh": "xác thực thành viên để mở cửa sảnh",
+    "muc_luc": "tìm đúng ấn bản, đọc mã tem và mở hộp khóa đồng",
+    "khi_ap": "đọc hồ sơ + quy chế của phiên rồi kích hoạt đúng ngăn tủ",
+    "thu_ngan": "đặt cọc đúng dữ kiện đã xác thực, đối soát Sổ, bàn giao OTP",
+}
+
+
+def _names_are_generic(imgs: list[Mapping[str, Any]]) -> bool:
+    generic = sum(1 for r in imgs if re.search(r"vị trí\s*\d+$|^\s*$|ảnh\s*\d+$|slot", str(r.get("name") or ""), re.I))
+    return generic * 2 >= len(imgs)
+
+
+def _detect_context(snapshot: Snapshot, has_otp: bool, n_imgs: int) -> str | None:
+    refs = snapshot.get("refs") or []
+    if has_otp:
+        return "thu_ngan"
+    if any(str(r.get("input_type") or "") == "password" for r in refs):
+        return "tien_sanh"
+    hay = " ".join(
+        [str(snapshot.get("text") or "")[:4000]]
+        + [f"{r.get('name') or ''} {r.get('region') or ''}" for r in refs]
+    ).casefold()
+    scores = {ctx: sum(hay.count(k) for k in keys) for ctx, keys in _SIGNS.items()}
+    if n_imgs >= MIN_SHELF_IMAGES:
+        scores["muc_luc"] += 5
+    best = max(scores, key=lambda k: scores[k])
+    return best if scores[best] > 0 else None
+
+
+def _pick_tier(context_id: str | None, has_alert: bool, failures: int, upgrade: bool) -> tuple[str, str, str]:
+    if failures >= 4:
+        return _valid(TIER_RESCUE), "low", f"{failures} lỗi liên tiếp → model cứu hộ"
+    if failures >= 2 or upgrade:
+        return _valid(TIER_RISKY), "low", "lỗi lặp / model yếu xin nâng cấp"
+    if context_id == "thu_ngan" and has_alert:
+        return _valid(TIER_RISKY), "low", "quầy thu ngân có cảnh báo — bước nhạy cảm tiền"
+    if context_id in ("thu_ngan", "khi_ap"):
+        return _valid(TIER_CAREFUL), "none", f"khối {context_id}: đọc biểu mẫu/quy chế cẩn thận"
+    return _valid(TIER_BASE), "none", "bước thường → model rẻ nhất"
+
+
+def _valid(model: str) -> str:
+    try:
+        if get_model(model) is not None:
+            return model
+    except Exception:  # noqa: BLE001
+        pass
+    return cheapest_chat_model()
